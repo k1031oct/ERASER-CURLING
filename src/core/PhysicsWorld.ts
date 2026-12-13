@@ -1,8 +1,11 @@
 import * as CANNON from 'cannon-es';
+import type { EraserSpec } from '../data/EraserCatalog';
 import type { ObstacleKind, ObstacleSpec, Owner, RulerSpec, Vec2, Vec3 } from '../data/StationeryCatalog';
 import type { StageConfig } from '../data/StageData';
 import {
+  EMPTY_ERASER_PACKET_RESULT,
   EMPTY_PACKET_RESULT,
+  type EraserPacketIntegrationResult,
   type ObstacleShadowSource,
   type RulerPacketIntegrationResult,
   type SpatialPacketGrid
@@ -45,6 +48,21 @@ export interface ObstacleBodyEntity {
   readonly owner: Owner | null;
   readonly body: CANNON.Body | null;
   readonly padPose: { readonly x: number; readonly y: number; readonly yaw: number } | null;
+}
+
+/** 【ERASER CURLING】盤上の消しゴムストーン剛体エンティティ */
+export interface EraserBodyEntity {
+  readonly id: string;
+  readonly owner: Owner;
+  readonly spec: EraserSpec;
+  readonly shotIndex: number;
+  readonly body: CANNON.Body;
+  packetSummary: EraserPacketIntegrationResult;
+  isFallen: boolean;
+  /** 練り消しが高粘着ストッパーとして着弾固定されたか */
+  stickyLocked: boolean;
+  /** 投球済み（発射後）か */
+  hasBeenLaunched: boolean;
 }
 
 export interface PhysicsStepEvents {
@@ -120,6 +138,7 @@ function createRampPolyhedron(a: number, b: number, h: number): CANNON.ConvexPol
 export class PhysicsWorld {
   public readonly world: CANNON.World;
   public readonly rulers: RulerBodyEntity[] = [];
+  public readonly erasers: EraserBodyEntity[] = [];
   public readonly obstacles: ObstacleBodyEntity[] = [];
   /** 【V3.0】マルチスケール空間歪み場（入力・航跡・渦・軽い粒子） */
   public readonly strainField: StrainField;
@@ -131,6 +150,7 @@ export class PhysicsWorld {
   private readonly impulsedThisFrame = new Set<string>();
 
   private readonly rulerMat = new CANNON.Material('ruler');
+  private readonly eraserMat = new CANNON.Material('eraser');
   private readonly deskMat = new CANNON.Material('desk');
   private readonly obstacleMat = new CANNON.Material('obstacle');
   private readonly rampMat = new CANNON.Material('ramp');
@@ -162,6 +182,11 @@ export class PhysicsWorld {
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.rulerMat, this.rampMat, { friction: 0.02, restitution: 0.05 }));
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.deskMat, this.obstacleMat, { friction: 0.42, restitution: 0.18 }));
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.obstacleMat, this.obstacleMat, { friction: 0.35, restitution: 0.45 }));
+    // 【ERASER CURLING】消しゴム用コンタクト材質（摩擦は SpatialPacketGrid 側で動的積分するため机接触は低摩擦ベース）
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.eraserMat, this.deskMat, { friction: 0.004, restitution: 0.1 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.eraserMat, this.eraserMat, { friction: 0.24, restitution: 0.56 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.eraserMat, this.obstacleMat, { friction: 0.26, restitution: 0.48 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.eraserMat, this.rampMat, { friction: 0.06, restitution: 0.1 }));
 
     const deskThickness = 6.0;
     const deskBody = new CANNON.Body({ mass: 0, material: this.deskMat, position: new CANNON.Vec3(0, 0, -deskThickness * 0.5) });
@@ -207,6 +232,70 @@ export class PhysicsWorld {
     };
     this.rulers.push(entity);
     return entity;
+  }
+
+  /**
+   * 【ERASER CURLING】角丸直方体または丸形の消しゴムストーンを物理ワールドへ追加する
+   */
+  public addEraser(
+    id: string,
+    owner: Owner,
+    spec: EraserSpec,
+    startPos: Vec2,
+    yawRad: number,
+    shotIndex: number
+  ): EraserBodyEntity {
+    const halfZ = Math.max(0.35, spec.thickness * 0.5);
+    const body = new CANNON.Body({
+      mass: spec.mass,
+      material: this.eraserMat,
+      position: new CANNON.Vec3(startPos.x, startPos.y, halfZ + 0.02),
+      linearDamping: spec.isStickyStopper ? 0.12 : 0.02,
+      angularDamping: spec.isStickyStopper ? 0.65 : 0.24,
+      allowSleep: false
+    });
+
+    if (spec.shapeKind === 'circle') {
+      const r = spec.length * 0.5;
+      const q = new CANNON.Quaternion();
+      q.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), Math.PI / 2);
+      body.addShape(new CANNON.Cylinder(r, r, spec.thickness, 16), new CANNON.Vec3(0, 0, 0), q);
+    } else {
+      body.addShape(createPrismPolyhedron(spec.localPolygon, halfZ));
+    }
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), yawRad);
+    this.world.addBody(body);
+
+    const entity: EraserBodyEntity = {
+      id,
+      owner,
+      spec,
+      shotIndex,
+      body,
+      packetSummary: EMPTY_ERASER_PACKET_RESULT,
+      isFallen: false,
+      stickyLocked: false,
+      hasBeenLaunched: false
+    };
+    this.erasers.push(entity);
+    return entity;
+  }
+
+  /**
+   * 【ERASER CURLING】ノック式ボールペンの反発力で消しゴムを射出する
+   */
+  public launchEraser(id: string, dirX: number, dirY: number, speed: number, spinRadPerSec = 0): void {
+    const entity = this.erasers.find((e) => e.id === id);
+    if (!entity || entity.isFallen) return;
+    this.resetSettlementTrackers();
+    const len = Math.hypot(dirX, dirY);
+    const nx = len > 1e-5 ? dirX / len : 0;
+    const ny = len > 1e-5 ? dirY / len : 1;
+    entity.hasBeenLaunched = true;
+    entity.stickyLocked = false;
+    entity.body.velocity.set(nx * speed, ny * speed, Math.min(2.2, speed * 0.025));
+    entity.body.angularVelocity.set(0, 0, spinRadPerSec);
+    this.impulsedThisFrame.add(entity.id);
   }
 
   public addObstacle(id: string, kind: ObstacleKind, spec: ObstacleSpec, pos: Vec2, yawRad: number, owner: Owner | null): ObstacleBodyEntity {
@@ -331,6 +420,7 @@ export class PhysicsWorld {
     const substeps = this.lookaheadLite ? LOOKAHEAD_SUBSTEPS : SUBSTEPS;
     const subDt = dt / substeps;
     const prevSpeeds = this.rulers.map((r) => r.body.velocity.length());
+    const prevEraserSpeeds = this.erasers.map((e) => e.body.velocity.length());
 
     for (let s = 0; s < substeps; s++) {
       for (const entity of this.rulers) {
@@ -366,6 +456,51 @@ export class PhysicsWorld {
         }
 
         if (s === substeps - 1) entity.packetSummary = result;
+      }
+
+      for (const eraser of this.erasers) {
+        if (eraser.isFallen) continue;
+        const { body, spec } = eraser;
+        const { yaw, pitch, roll } = extractEulerAndFlip(body.quaternion);
+        const result = this.packetGrid.integrateEraserForces(
+          spec,
+          { x: body.position.x, y: body.position.y, z: body.position.z },
+          yaw,
+          pitch,
+          roll,
+          { x: body.velocity.x, y: body.velocity.y, z: body.velocity.z },
+          body.angularVelocity.z,
+          subDt
+        );
+        body.force.x += result.force.x;
+        body.force.y += result.force.y;
+        body.force.z += result.force.z;
+        body.torque.x += result.torque.x * 0.25;
+        body.torque.y += result.torque.y * 0.25;
+        body.torque.z += result.torque.z;
+
+        // 練り消し固有：高粘着ストッパー挙動（減速域に入ると運動エネルギーを急速吸収してピタッと固定）
+        const horizSpeed = Math.hypot(body.velocity.x, body.velocity.y);
+        if (spec.isStickyStopper && eraser.hasBeenLaunched && result.contactCount > 0) {
+          if (horizSpeed < 16.0) {
+            const damp = Math.exp(-8.5 * subDt);
+            body.velocity.x *= damp;
+            body.velocity.y *= damp;
+            body.angularVelocity.z *= damp;
+            if (horizSpeed < 2.2) {
+              eraser.stickyLocked = true;
+            }
+          }
+        }
+
+        // 消しゴムが机上で不自然に横転し続けないようピッチ・ロールを軽く安定化（端では自然に落ちる）
+        const onDesk = Math.abs(body.position.x) < this.stage.deskWidth * 0.5 - 1.2 && Math.abs(body.position.y) < this.stage.deskHeight * 0.5 - 1.2;
+        if (onDesk && result.contactCount > 0) {
+          body.angularVelocity.x *= 0.88;
+          body.angularVelocity.y *= 0.88;
+        }
+
+        if (s === substeps - 1) eraser.packetSummary = result;
       }
 
       this.applyStrainFieldCoupling();
@@ -463,6 +598,31 @@ export class PhysicsWorld {
             break;
           }
         }
+      }
+    }
+
+    // 【ERASER CURLING】消しゴム衝突イベント・消しカス粒子・落下判定
+    for (let i = 0; i < this.erasers.length; i++) {
+      const eraser = this.erasers[i];
+      const body = eraser.body;
+      const pos = { x: body.position.x, y: body.position.y, z: body.position.z };
+      const deltaV = Math.abs(body.velocity.length() - prevEraserSpeeds[i]);
+
+      if (deltaV > 10.0 && this.impactCooldownMs <= 0 && !this.impulsedThisFrame.has(eraser.id)) {
+        const intensity = Math.min(1.0, deltaV / 55.0);
+        events.impacts.push({ position: this.contactPointOf(body) ?? pos, intensity, triggerHitStop: intensity > 0.55 });
+        this.impactCooldownMs = 65;
+        // 練り消しが衝突を受けた場合もエネルギーを吸収しやすくする
+        if (eraser.spec.isStickyStopper) {
+          body.velocity.x *= 0.52;
+          body.velocity.y *= 0.52;
+        }
+      }
+
+      if (eraser.isFallen) continue;
+      const comOut = Math.abs(pos.x) > hw + 0.4 || Math.abs(pos.y) > hh + 0.4;
+      if (comOut && pos.z < -0.5) {
+        eraser.isFallen = true;
       }
     }
 
@@ -805,6 +965,18 @@ export class PhysicsWorld {
       maxAngSpeed = Math.max(maxAngSpeed, r.body.angularVelocity.length());
     }
 
+    for (const e of this.erasers) {
+      if (e.isFallen) continue;
+      const hw = this.stage.deskWidth * 0.5 + 0.4;
+      const hh = this.stage.deskHeight * 0.5 + 0.4;
+      if ((Math.abs(e.body.position.x) > hw || Math.abs(e.body.position.y) > hh) && e.body.position.z > -0.5) {
+        maxLinSpeed = Math.max(maxLinSpeed, 10.0);
+        continue;
+      }
+      maxLinSpeed = Math.max(maxLinSpeed, e.body.velocity.length());
+      maxAngSpeed = Math.max(maxAngSpeed, e.body.angularVelocity.length());
+    }
+
     for (const o of this.obstacles) {
       if (o.body && o.spec.mass > 0 && o.body.position.z > -1) {
         maxLinSpeed = Math.max(maxLinSpeed, o.body.velocity.length());
@@ -825,6 +997,11 @@ export class PhysicsWorld {
           if (r.isFallen) continue;
           r.body.velocity.set(0, 0, 0);
           r.body.angularVelocity.set(0, 0, 0);
+        }
+        for (const e of this.erasers) {
+          if (e.isFallen) continue;
+          e.body.velocity.set(0, 0, 0);
+          e.body.angularVelocity.set(0, 0, 0);
         }
         this.lowVelocityFrames = 10;
       }

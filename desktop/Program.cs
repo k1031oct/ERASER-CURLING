@@ -5,10 +5,10 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-namespace RulerFlickDesktop;
+namespace EraserCurlingDesktop;
 
 /// <summary>
-/// RULER FLICK Windows スタンドアロン実行ラッパー (WebView2 単一バイナリ構成)
+/// ERASER CURLING Windows スタンドアロン実行ラッパー (WebView2 単一バイナリ構成)
 /// </summary>
 internal static class Program
 {
@@ -30,11 +30,11 @@ internal sealed class GameWindow : Form
 
     public GameWindow()
     {
-        Text = "RULER FLICK";
+        Text = "ERASER CURLING";
         ClientSize = new Size(1280, 760);
         MinimumSize = new Size(800, 520);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(20, 22, 26);
+        BackColor = Color.FromArgb(27, 42, 36);
         KeyPreview = true;
 
         var exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -46,7 +46,7 @@ internal sealed class GameWindow : Form
         _webView = new WebView2
         {
             Dock = DockStyle.Fill,
-            DefaultBackgroundColor = Color.FromArgb(255, 20, 22, 26)
+            DefaultBackgroundColor = Color.FromArgb(255, 27, 42, 36)
         };
         Controls.Add(_webView);
 
@@ -67,7 +67,7 @@ internal sealed class GameWindow : Form
         {
             var userDataDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "RulerFlick",
+                "EraserCurling",
                 "WebView2Data"
             );
 
@@ -83,11 +83,11 @@ internal sealed class GameWindow : Form
             core.Settings.IsPinchZoomEnabled = false;
 
             // 埋め込み済みの単一バンドルHTMLをセキュア仮想オリジンから直接レスポンスする
-            core.AddWebResourceRequestedFilter("https://app.rulerflick.local/*", CoreWebView2WebResourceContext.All);
+            core.AddWebResourceRequestedFilter("https://app.erasercurling.local/*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += (_, args) =>
             {
                 var asm = Assembly.GetExecutingAssembly();
-                var stream = asm.GetManifestResourceStream("RulerFlick.bundle.html");
+                var stream = asm.GetManifestResourceStream("EraserCurling.bundle.html");
                 if (stream != null)
                 {
                     args.Response = core.Environment.CreateWebResourceResponse(
@@ -99,13 +99,13 @@ internal sealed class GameWindow : Form
                 }
             };
 
-            core.Navigate("https://app.rulerflick.local/index.html");
+            core.Navigate("https://app.erasercurling.local/index.html");
         }
         catch (Exception ex)
         {
             MessageBox.Show(
                 "WebView2 Runtime initialization failed:\n" + ex.Message,
-                "RULER FLICK",
+                "ERASER CURLING",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error
             );

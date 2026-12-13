@@ -1,5 +1,5 @@
 ================================================================================
-RULER FLICK - THIRD-PARTY OPEN SOURCE SOFTWARE NOTICES & LICENSES
+ERASER CURLING - THIRD-PARTY OPEN SOURCE SOFTWARE NOTICES & LICENSES
 ================================================================================
 This product includes the following open-source software components.
 

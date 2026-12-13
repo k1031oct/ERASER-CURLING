@@ -6,9 +6,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>RulerFlick</AssemblyName>
-    <Product>RULER FLICK</Product>
-    <Version>2.7.0</Version>
+    <AssemblyName>EraserCurling</AssemblyName>
+    <Product>ERASER CURLING</Product>
+    <Version>0.1.0</Version>
     <ApplicationIcon Condition="Exists('app.ico')">app.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
@@ -22,7 +22,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="bundle.html" LogicalName="RulerFlick.bundle.html" />
+    <EmbeddedResource Include="bundle.html" LogicalName="EraserCurling.bundle.html" />
   </ItemGroup>
 
 </Project>

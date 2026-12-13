@@ -639,6 +639,137 @@ export class SoundEngine {
     this.playNoiseTransient(1400, 1.2, 0.06, 0.015, 0.11);
   }
 
+  // =========================================================================
+  // 【ERASER CURLING】ノック式ボールペン・気流スイープ・消しゴム音響
+  // =========================================================================
+
+  /**
+   * 限界圧縮ロック音「カチッ」（click_lock.wav 相当のWeb Audio動的合成）
+   * プラスチック爪が噛み合う2段の鋭いクリック＋不発の乾いた残響
+   */
+  public playPenLockClick(): void {
+    if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.whiteNoiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    // 1段目：カム乗り上げ「カッ」
+    this.playNoiseTransient(3400, 3.8, 0.28, 0.012, 0);
+    const osc1 = this.ctx.createOscillator();
+    const g1 = this.ctx.createGain();
+    osc1.type = 'triangle';
+    osc1.frequency.setValueAtTime(1950, now);
+    osc1.frequency.exponentialRampToValueAtTime(620, now + 0.018);
+    g1.gain.setValueAtTime(0.24, now);
+    g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+    osc1.connect(g1).connect(this.masterGain);
+    osc1.start(now);
+    osc1.stop(now + 0.025);
+
+    // 2段目：ロック固定「チッ！」（22ms後）
+    this.playNoiseTransient(4600, 4.5, 0.36, 0.014, 0.022);
+    const osc2 = this.ctx.createOscillator();
+    const g2 = this.ctx.createGain();
+    osc2.type = 'square';
+    osc2.frequency.setValueAtTime(2800, now + 0.022);
+    osc2.frequency.exponentialRampToValueAtTime(980, now + 0.044);
+    g2.gain.setValueAtTime(0.18, now + 0.022);
+    g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.048);
+    osc2.connect(g2).connect(this.masterGain);
+    osc2.start(now + 0.022);
+    osc2.stop(now + 0.052);
+  }
+
+  /**
+   * ボールペン射出音「シュッ」（バネ反発＋押し出しノイズ）
+   */
+  public playPenLaunchRelease(powerRatio: number): void {
+    if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.whiteNoiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const p = Math.max(0.15, Math.min(1.0, powerRatio));
+
+    // バネの金属反発ピッチスイープ
+    const osc = this.ctx.createOscillator();
+    const oscGain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(240 + p * 260, now);
+    osc.frequency.exponentialRampToValueAtTime(680 + p * 440, now + 0.055);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.13);
+    oscGain.gain.setValueAtTime(0.001, now);
+    oscGain.gain.linearRampToValueAtTime(0.22 * p, now + 0.01);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    osc.connect(oscGain).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+
+    // 空気を切り裂く「シュッ」ノイズ
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1400 + p * 900, now);
+    filter.frequency.exponentialRampToValueAtTime(4200, now + 0.09);
+    filter.Q.value = 1.6;
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(0.26 * p, now + 0.012);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    src.connect(filter).connect(nGain).connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.12);
+  }
+
+  /**
+   * ノック押し込み中の微細なバネ圧縮クリック（危険域に近づくほど高音化）
+   */
+  public playPenCompressTick(ratio: number): void {
+    if (!this.ensureReady() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastCreakTime < 0.085) return;
+    this.lastCreakTime = now;
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520 + ratio * 1100, now);
+    osc.frequency.exponentialRampToValueAtTime(340 + ratio * 650, now + 0.02);
+    g.gain.setValueAtTime(0.04 + ratio * 0.07, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.024);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.028);
+  }
+
+  /**
+   * 気流スイープ（定規・下敷き扇ぎ）の風切り音「ブワッ」
+   */
+  public playAirSweepWhoosh(strength: number): void {
+    if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.pinkNoiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const s = Math.max(0.2, Math.min(1.0, strength));
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.pinkNoiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(320, now);
+    filter.frequency.exponentialRampToValueAtTime(980 + s * 650, now + 0.08);
+    filter.frequency.exponentialRampToValueAtTime(280, now + 0.22);
+    filter.Q.value = 1.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.22 * s, now + 0.045);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    src.connect(filter).connect(g).connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.25);
+  }
+
+  /**
+   * 消しゴム同士・障害物のゴム質衝突音
+   */
+  public playEraserImpact(intensity: number): void {
+    this.playModalImpact('rubber', Math.max(0.2, Math.min(1.0, intensity)));
+  }
+
   private ensureReady(): boolean {
     if (!this.ctx || !this.masterGain) return false;
     if (this.ctx.state === 'suspended') void this.ctx.resume();

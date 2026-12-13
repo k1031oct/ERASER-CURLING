@@ -70,7 +70,8 @@ function encodeRgbaToPng(width, height, rgba) {
 }
 
 /**
- * プロシージャルに RULER FLICK 用 64x64 アプリアイコン (.ico) を生成する
+ * プロシージャルに ERASER CURLING 用 64x64 アプリアイコン (.ico) を生成する
+ * 黒板スレート背景 ＋ ハウス円陣 ＋ 青黒白3色MONO風消しゴム
  */
 function generateAppIcon(icoPath) {
   const size = 64;
@@ -91,38 +92,39 @@ function generateAppIcon(icoPath) {
         continue;
       }
 
-      // 木目デスク風ウォームダーク背景
-      let r = Math.round(38 + (1 - ny) * 24);
-      let g = Math.round(44 + (1 - ny) * 20);
-      let b = Math.round(58 + (1 - ny) * 22);
+      // 黒板スレート背景
+      let r = Math.round(27 + (1 - ny) * 14);
+      let g = Math.round(42 + (1 - ny) * 16);
+      let b = Math.round(36 + (1 - ny) * 14);
 
-      // 斜めに横切るクリアブルー定規
-      const rotX = (x - 32) * 0.866 - (y - 34) * 0.5;
-      const rotY = (x - 32) * 0.5 + (y - 34) * 0.866;
-      if (Math.abs(rotX) < 24 && Math.abs(rotY) < 8.5) {
-        r = Math.round(r * 0.25 + 56 * 0.75);
-        g = Math.round(g * 0.25 + 178 * 0.75);
-        b = Math.round(b * 0.25 + 255 * 0.75);
-        // 目盛りとエッジハイライト
-        if (Math.abs(rotY + 7.2) < 1.3 || (rotY < -3.5 && Math.abs(rotX % 5) < 1.0)) {
-          r = 235;
-          g = 248;
-          b = 255;
-        }
+      // 右上寄りのカーリング・ハウス円陣
+      const hd = Math.hypot(x - 42, y - 22);
+      if (hd < 15 && hd > 10.5) {
+        r = 76; g = 201; b = 240; // 外円シアン
+      } else if (hd <= 10.5 && hd > 6.5) {
+        r = 244; g = 241; b = 234; // 中円白
+      } else if (hd <= 6.5 && hd > 2.6) {
+        r = 224; g = 90; b = 71; // 内円赤
+      } else if (hd <= 2.6) {
+        r = 242; g = 183; b = 5; // 中心ボタン金
       }
 
-      // 黄色えんぴつ＋キャップのアクセント
-      const pX = (x - 22) * 0.707 + (y - 20) * 0.707;
-      const pY = -(x - 22) * 0.707 + (y - 20) * 0.707;
-      if (pX > -14 && pX < 8 && Math.abs(pY) < 4.2) {
-        if (pX > -2) {
-          r = 210;
-          g = 242;
-          b = 255;
+      // 斜めに滑走する MONO 風消しゴム
+      const rotX = (x - 27) * 0.866 - (y - 38) * 0.5;
+      const rotY = (x - 27) * 0.5 + (y - 38) * 0.866;
+      if (Math.abs(rotX) < 16 && Math.abs(rotY) < 9.5) {
+        if (rotX > 6) {
+          // 消しゴム本体（白）
+          r = 246; g = 245; b = 240;
         } else {
-          r = 246;
-          g = 192;
-          b = 48;
+          // 青・黒・白の3色紙スリーブ
+          if (rotY < -3.1) {
+            r = 0; g = 136; b = 209;
+          } else if (rotY < 3.1) {
+            r = 28; g = 32; b = 38;
+          } else {
+            r = 244; g = 244; b = 242;
+          }
         }
       }
 
@@ -162,7 +164,7 @@ function generateLicenseFile() {
   sections.push(
     [
       '================================================================================',
-      'RULER FLICK - THIRD-PARTY OPEN SOURCE SOFTWARE NOTICES & LICENSES',
+      'ERASER CURLING - THIRD-PARTY OPEN SOURCE SOFTWARE NOTICES & LICENSES',
       '================================================================================',
       'This product includes the following open-source software components.',
       ''
@@ -261,7 +263,7 @@ function main() {
   fs.mkdirSync(winDistDir, { recursive: true });
 
   execSync(
-    `dotnet publish "${path.join(desktopDir, 'RulerFlick.csproj')}" -c Release -r win-x64 --self-contained true -o "${publishTempDir}"`,
+    `dotnet publish "${path.join(desktopDir, 'EraserCurling.csproj')}" -c Release -r win-x64 --self-contained true -o "${publishTempDir}"`,
     { cwd: rootDir, stdio: 'inherit' }
   );
 
@@ -282,7 +284,7 @@ function main() {
   console.log('[5/5] Extracting OSS licenses to LICENSE.txt...');
   generateLicenseFile();
 
-  const exePath = path.join(winDistDir, 'RulerFlick.exe');
+  const exePath = path.join(winDistDir, 'EraserCurling.exe');
   const sizeMb = (fs.statSync(exePath).size / (1024 * 1024)).toFixed(2);
   console.log(`\nSUCCESS! Full Windows package & Browser Trial bundle ready:`);
   console.log(` -> Full Windows Executable: ${exePath} (${sizeMb} MB)`);

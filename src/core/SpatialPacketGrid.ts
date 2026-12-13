@@ -1,3 +1,4 @@
+import type { EraserSpec } from '../data/EraserCatalog';
 import type { RulerSpec, Vec3 } from '../data/StationeryCatalog';
 import type { StageConfig } from '../data/StageData';
 
@@ -37,6 +38,32 @@ export const EMPTY_PACKET_RESULT: RulerPacketIntegrationResult = {
   staticGain: 0
 };
 
+export interface EraserPacketIntegrationResult {
+  readonly force: Vec3;
+  readonly torque: Vec3;
+  readonly contactCount: number;
+  /** ベアリング効果（低〜中密度消しカスによる摩擦最大30%低下）比率 */
+  readonly bearingRatio: number;
+  /** 高密度消しカスによる角引っかかり＆カール比率 */
+  readonly snagRatio: number;
+  readonly wetRatio: number;
+  readonly powderRatio: number;
+  readonly dustGenerated: number;
+  readonly sweepWindMag: number;
+}
+
+export const EMPTY_ERASER_PACKET_RESULT: EraserPacketIntegrationResult = {
+  force: { x: 0, y: 0, z: 0 },
+  torque: { x: 0, y: 0, z: 0 },
+  contactCount: 0,
+  bearingRatio: 0,
+  snagRatio: 0,
+  wetRatio: 0,
+  powderRatio: 0,
+  dustGenerated: 0,
+  sweepWindMag: 0
+};
+
 export interface ObstacleShadowSource {
   readonly x: number;
   readonly y: number;
@@ -55,6 +82,11 @@ export interface PacketSample {
   readonly chem: boolean;
   readonly powder: 0 | 1 | 2; // 0: none, 1: kinako, 2: chalk
   readonly staticField: number;
+  /** 消しカス密度 (0..1) */
+  readonly eraserDust: number;
+  /** スワイプ気流ベクトル */
+  readonly sweepWindX: number;
+  readonly sweepWindY: number;
 }
 
 let gridUidCounter = 0;
@@ -116,6 +148,11 @@ export class SpatialPacketGrid {
   /** 【V3.0 散逸係数γの異方性】彫刻刀の傷の溝方向（単位ベクトル）。0,0 は溝なし */
   public readonly grooveDirX: Float32Array;
   public readonly grooveDirY: Float32Array;
+  /** 【ERASER CURLING】消しカス密度レイヤー (0..1) */
+  public readonly eraserDustDensity: Float32Array;
+  /** 【ERASER CURLING】スワイプ気流ベクトル場（運動量フロー） */
+  public readonly sweepWindX: Float32Array;
+  public readonly sweepWindY: Float32Array;
   /** 【V3.0 無重力タイム】机面との摩擦・吸着の効き具合 (1=通常, 0=無重力で完全浮遊) */
   private surfaceCoupling = 1.0;
 
@@ -150,6 +187,9 @@ export class SpatialPacketGrid {
     this.powderMask = new Uint8Array(total);
     this.grooveDirX = new Float32Array(total);
     this.grooveDirY = new Float32Array(total);
+    this.eraserDustDensity = new Float32Array(total);
+    this.sweepWindX = new Float32Array(total);
+    this.sweepWindY = new Float32Array(total);
 
     this.initializeStaticField();
   }
@@ -319,6 +359,41 @@ export class SpatialPacketGrid {
     });
   }
 
+  /**
+   * 【ERASER CURLING】エンド開始時などに消しカス密度とスワイプ気流を初期化する
+   */
+  public clearEraserDust(): void {
+    this.eraserDustDensity.fill(0);
+    this.sweepWindX.fill(0);
+    this.sweepWindY.fill(0);
+  }
+
+  /**
+   * 【ERASER CURLING】気流スイープ（定規・下敷き扇ぎ）
+   * 滑走中のスワイプ速度・方向に応じて局所的な気流ベクトル場へ運動量フローを加算する。
+   * 同時に強風によって極端に溜まった消しカスをわずかに吹き飛ばす。
+   */
+  public applyAirSweepImpulse(wx: number, wy: number, vx: number, vy: number, radius = 9.5): void {
+    const speed = Math.hypot(vx, vy);
+    if (speed < 0.05) return;
+    const clampedSpeed = Math.min(34.0, speed);
+    const scale = clampedSpeed / speed;
+    const ivx = vx * scale;
+    const ivy = vy * scale;
+
+    this.forEachCellInRadius(wx, wy, radius, (idx, cx, cy) => {
+      const d = Math.hypot(cx - wx, cy - wy);
+      if (d >= radius) return;
+      const falloff = (1 - d / radius) * (1 - d / radius);
+      this.sweepWindX[idx] = Math.max(-42, Math.min(42, this.sweepWindX[idx] + ivx * falloff * 0.95));
+      this.sweepWindY[idx] = Math.max(-42, Math.min(42, this.sweepWindY[idx] + ivy * falloff * 0.95));
+      // 扇ぐことで高密度の消しカスをわずかに散らす（カーリングのスイープ再現）
+      if (this.eraserDustDensity[idx] > 0.35) {
+        this.eraserDustDensity[idx] = Math.max(0.22, this.eraserDustDensity[idx] - 0.035 * falloff);
+      }
+    });
+  }
+
   public warmUp(obstacles: ReadonlyArray<ObstacleShadowSource>, iterations = 24): void {
     for (let i = 0; i < iterations; i++) {
       this.updateEnvironment(0.25, obstacles);
@@ -363,8 +438,15 @@ export class SpatialPacketGrid {
           }
         }
 
-        this.windX[idx] = localWx;
-        this.windY[idx] = localWy;
+        // スワイプ気流ベクトル場の指数減衰と合算
+        const sweepDecay = Math.exp(-2.8 * dt);
+        const swx = this.sweepWindX[idx] * sweepDecay;
+        const swy = this.sweepWindY[idx] * sweepDecay;
+        this.sweepWindX[idx] = Math.abs(swx) < 0.01 ? 0 : swx;
+        this.sweepWindY[idx] = Math.abs(swy) < 0.01 ? 0 : swy;
+
+        this.windX[idx] = localWx + this.sweepWindX[idx];
+        this.windY[idx] = localWy + this.sweepWindY[idx];
 
         // 静電気の自然減衰
         if (this.staticField[idx] > 0) {
@@ -605,6 +687,191 @@ export class SpatialPacketGrid {
     };
   }
 
+  /**
+   * 【ERASER CURLING】消しゴム底面の空間パケット演算
+   * ・運動エネルギー減衰に応じた消しカス生成 (eraserDustDensity)
+   * ・低〜中密度ベアリング効果（摩擦最大30%低下＝超滑走ゾーン）
+   * ・高密度引っかかり＆偏芯スピン（カール現象）
+   * ・スワイプ気流（順風加速・横風微調整）
+   * ・既存環境（傷・結露・チョーク粉・陽だまり）の完全継承
+   */
+  public integrateEraserForces(
+    spec: EraserSpec,
+    pos: Vec3,
+    yaw: number,
+    pitch: number,
+    roll: number,
+    linVel: Vec3,
+    angVelZ: number,
+    dt: number
+  ): EraserPacketIntegrationResult {
+    const halfThickness = spec.thickness * 0.5;
+    const cosYaw = Math.cos(yaw);
+    const sinYaw = Math.sin(yaw);
+
+    const maxRadius = Math.hypot(spec.length * 0.65, spec.width * 0.65) + 0.8;
+    const minCol = Math.max(0, Math.floor((pos.x - maxRadius + this.halfW) / this.cellSize));
+    const maxCol = Math.min(this.cols - 1, Math.ceil((pos.x + maxRadius + this.halfW) / this.cellSize));
+    const minRow = Math.max(0, Math.floor((pos.y - maxRadius + this.halfH) / this.cellSize));
+    const maxRow = Math.min(this.rows - 1, Math.ceil((pos.y + maxRadius + this.halfH) / this.cellSize));
+
+    let sumFx = 0;
+    let sumFy = 0;
+    let sumFz = 0;
+    let sumTx = 0;
+    let sumTy = 0;
+    let sumTz = 0;
+    let groundContact = 0;
+    let bearingCount = 0;
+    let snagCount = 0;
+    let wetCount = 0;
+    let powderCount = 0;
+    let dustGenerated = 0;
+    let sweepWindSum = 0;
+
+    const cellArea = this.cellSize * this.cellSize;
+    const footprint = spec.shapeKind === 'circle' ? Math.PI * (spec.length * 0.5) * (spec.length * 0.5) : spec.length * spec.width;
+    const packetWeight = cellArea / Math.max(3.5, footprint);
+    const normalForceBase = spec.mass * 98.0;
+
+    for (let r = minRow; r <= maxRow; r++) {
+      const wy = this.cellCenterY(r);
+      const dy = wy - pos.y;
+      for (let c = minCol; c <= maxCol; c++) {
+        const wx = this.cellCenterX(c);
+        const dx = wx - pos.x;
+        const lx = dx * cosYaw + dy * sinYaw;
+        const ly = -dx * sinYaw + dy * cosYaw;
+        if (!isPointInConvexPolygon(lx, ly, spec.localPolygon)) continue;
+
+        const idx = r * this.cols + c;
+        const bottomZ = pos.z - halfThickness - lx * Math.sin(pitch) + ly * Math.sin(roll);
+        const vx = linVel.x - angVelZ * dy;
+        const vy = linVel.y + angVelZ * dx;
+        const speed = Math.hypot(vx, vy);
+
+        // 環境風 + スワイプ気流ベクトル場（運動量フロー P）
+        const swx = this.sweepWindX[idx];
+        const swy = this.sweepWindY[idx];
+        const swMag = Math.hypot(swx, swy);
+        sweepWindSum += swMag * packetWeight;
+
+        let cellFx = (this.baseWindX[idx] * 1.4 + swx * 4.4) * spec.windSensitivity * packetWeight;
+        let cellFy = (this.baseWindY[idx] * 1.4 + swy * 4.4) * spec.windSensitivity * packetWeight;
+        let cellFz = 0;
+
+        // 陽だまりサーマル（わずかな揚力）
+        const pTemp = this.temperature[idx];
+        const thermalStrength = this.flags.thermalEnabled ? Math.max(0, (pTemp - 0.62) / 0.38) : 0;
+        if (thermalStrength > 0.05 && bottomZ < 1.8) {
+          cellFz += thermalStrength * 4.5 * packetWeight;
+        }
+
+        if (bottomZ < 0.45 && bottomZ > -0.9 && this.surfaceCoupling > 0.02) {
+          groundContact++;
+          const pRough = this.roughness[idx];
+          const pTack = this.tack[idx];
+          const pFilm = this.condensation[idx];
+          const isPowder = this.powderMask[idx] > 0;
+          const dust = this.eraserDustDensity[idx];
+
+          cellFx += this.stage.globalTilt.x * normalForceBase * packetWeight;
+          cellFy += this.stage.globalTilt.y * normalForceBase * packetWeight;
+
+          let mu = spec.baseFriction + pRough * 0.16 + pTack * 0.28;
+
+          // 既存環境：結露＆チョーク粉
+          if (pFilm > 0.18) {
+            wetCount++;
+            mu += pFilm * 0.28;
+            cellFz -= 10.0 * pFilm * packetWeight;
+          } else if (isPowder) {
+            powderCount++;
+            mu *= 0.62;
+          }
+
+          // 【ERASER CURLING コア】消しカス密度による動的路面変化
+          if (dust >= 0.08 && dust <= 0.55) {
+            // 低〜中密度：ベアリング効果（摩擦係数が最大30%低下する超滑走ゾーン）
+            bearingCount++;
+            const normalized = Math.sin(((dust - 0.08) / 0.47) * Math.PI);
+            const reduction = 0.3 * Math.max(0.25, normalized);
+            mu *= 1 - reduction;
+          } else if (dust > 0.55) {
+            // 高密度：角の引っかかりによる急減速＆偏芯スピン（カール現象）
+            snagCount++;
+            const excess = Math.min(1.0, (dust - 0.55) / 0.45);
+            mu *= 1 + excess * 0.85 * spec.cornerSnagFactor;
+            if (speed > 1.5) {
+              // 角の引っかかりで進行方向と直交するカール成分を誘発
+              const curlSign = Math.sign(angVelZ) !== 0 ? Math.sign(angVelZ) : Math.sign(lx * ly + 0.01);
+              const curlMag = excess * 14.0 * spec.cornerSnagFactor * packetWeight * Math.min(1, speed / 18);
+              cellFx += (-vy / speed) * curlMag * curlSign;
+              cellFy += (vx / speed) * curlMag * curlSign;
+            }
+          }
+
+          if (speed > 0.08) {
+            const smoothStop = Math.min(1.0, speed / 2.6);
+            const dragMag = mu * normalForceBase * packetWeight * smoothStop * this.surfaceCoupling;
+            const gdx = this.grooveDirX[idx];
+            const gdy = this.grooveDirY[idx];
+            if (gdx !== 0 || gdy !== 0) {
+              const ux = vx / speed;
+              const uy = vy / speed;
+              const along = ux * gdx + uy * gdy;
+              const perpX = ux - along * gdx;
+              const perpY = uy - along * gdy;
+              cellFx -= (along * gdx * 0.6 + perpX * 1.45) * dragMag;
+              cellFy -= (along * gdy * 0.6 + perpY * 1.45) * dragMag;
+            } else {
+              cellFx -= (vx / speed) * dragMag;
+              cellFy -= (vy / speed) * dragMag;
+            }
+
+            // 運動エネルギー減衰量（dragMag * speed * dt）に応じて消しカスを生成・蓄積
+            if (speed > 2.2) {
+              const keLoss = dragMag * speed * dt;
+              const dustDelta = Math.min(0.06, keLoss * 0.00052 * spec.dustGenerationRate);
+              if (dustDelta > 0) {
+                this.eraserDustDensity[idx] = Math.min(1.0, this.eraserDustDensity[idx] + dustDelta);
+                dustGenerated += dustDelta;
+              }
+            }
+          }
+        }
+
+        // カーリングのスピンによる緩やかな横カール（回転方向へ曲がる）
+        const linSpeed = Math.hypot(linVel.x, linVel.y);
+        if (Math.abs(angVelZ) > 0.45 && linSpeed > 2.2 && groundContact > 0) {
+          const curlForce = 0.095 * spec.mass * packetWeight * Math.min(6.0, Math.abs(angVelZ)) * Math.sign(angVelZ);
+          cellFx += (-linVel.y / linSpeed) * curlForce;
+          cellFy += (linVel.x / linSpeed) * curlForce;
+        }
+
+        sumFx += cellFx;
+        sumFy += cellFy;
+        sumFz += cellFz;
+        sumTz += dx * cellFy - dy * cellFx;
+        sumTx += dy * cellFz;
+        sumTy += -dx * cellFz;
+      }
+    }
+
+    const denom = Math.max(1, groundContact);
+    return {
+      force: { x: sumFx, y: sumFy, z: sumFz },
+      torque: { x: sumTx, y: sumTy, z: sumTz },
+      contactCount: groundContact,
+      bearingRatio: groundContact > 0 ? bearingCount / denom : 0,
+      snagRatio: groundContact > 0 ? snagCount / denom : 0,
+      wetRatio: groundContact > 0 ? wetCount / denom : 0,
+      powderRatio: groundContact > 0 ? powderCount / denom : 0,
+      dustGenerated,
+      sweepWindMag: sweepWindSum
+    };
+  }
+
   public sampleAt(wx: number, wy: number): PacketSample {
     const c = Math.floor((wx + this.halfW) / this.cellSize);
     const r = Math.floor((wy + this.halfH) / this.cellSize);
@@ -620,7 +887,10 @@ export class SpatialPacketGrid {
         boost: false,
         chem: false,
         powder: 0,
-        staticField: 0
+        staticField: 0,
+        eraserDust: 0,
+        sweepWindX: 0,
+        sweepWindY: 0
       };
     }
     const idx = r * this.cols + c;
@@ -635,7 +905,10 @@ export class SpatialPacketGrid {
       boost: this.boostMask[idx] === 1,
       chem: this.chemMask[idx] === 1,
       powder: this.powderMask[idx] as 0 | 1 | 2,
-      staticField: this.staticField[idx]
+      staticField: this.staticField[idx],
+      eraserDust: this.eraserDustDensity[idx],
+      sweepWindX: this.sweepWindX[idx],
+      sweepWindY: this.sweepWindY[idx]
     };
   }
 }
